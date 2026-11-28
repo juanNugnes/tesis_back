@@ -35,7 +35,11 @@ class AdultMessageSchedulerRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
-    async def list_series_candidates(self) -> list[AdultMessageSeriesCandidate]:
+    async def list_series_candidates(
+        self, *, allowed_profile_ids: frozenset[uuid.UUID]
+    ) -> list[AdultMessageSeriesCandidate]:
+        if not allowed_profile_ids:
+            return []
         rows = (
             await self.db.execute(
                 select(
@@ -55,6 +59,7 @@ class AdultMessageSchedulerRepository:
                 .where(
                     F12RawEvidenceCapture.evidence_state == "AVAILABLE",
                     F12RawEvidenceCapture.revision == 1,
+                    F12RawEvidenceCapture.profile_id.in_(allowed_profile_ids),
                     Profile.active.is_(True),
                     Device.active.is_(True),
                     Device.profile_id == F12RawEvidenceCapture.profile_id,
@@ -154,13 +159,14 @@ class AdultMessageSchedulerRepository:
     async def claim_next(
         self,
         *,
+        allowed_profile_ids: frozenset[uuid.UUID],
         worker_id: str,
         modes: tuple[AdultMessageScheduleMode, ...],
         lease_seconds: int,
         max_attempts: int,
         now: datetime | None = None,
     ) -> AdultMessageScheduleRun | None:
-        if not modes:
+        if not modes or not allowed_profile_ids:
             return None
         now = (now or datetime.now(UTC)).astimezone(UTC)
         due = or_(
@@ -168,6 +174,7 @@ class AdultMessageSchedulerRepository:
             AdultMessageScheduleRun.next_attempt_at <= now,
         )
         claimable = and_(
+            AdultMessageScheduleRun.profile_id.in_(allowed_profile_ids),
             AdultMessageScheduleRun.mode.in_(modes),
             AdultMessageScheduleRun.recovery_until >= now,
             or_(

@@ -296,6 +296,7 @@ class F12AutomaticProcessingWorker:
         lease_seconds: int,
         retry_seconds: int,
         max_attempts: int,
+        allowed_profile_ids: frozenset[uuid.UUID],
     ):
         self.session_factory = session_factory
         self.analytics_service_url = analytics_service_url
@@ -305,12 +306,14 @@ class F12AutomaticProcessingWorker:
         self.lease_seconds = lease_seconds
         self.retry_seconds = retry_seconds
         self.max_attempts = max_attempts
+        self.allowed_profile_ids = allowed_profile_ids
         self.worker_id = str(uuid.uuid4())
         self.stop_event = asyncio.Event()
 
     async def run_once(self) -> bool:
         async with self.session_factory() as db:
             job = await F12ProcessingRepository(db).claim_next(
+                allowed_profile_ids=self.allowed_profile_ids,
                 worker_id=self.worker_id,
                 lease_seconds=self.lease_seconds,
                 max_attempts=self.max_attempts,

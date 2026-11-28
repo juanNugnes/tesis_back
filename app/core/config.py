@@ -1,6 +1,7 @@
 from functools import lru_cache
 from ipaddress import ip_network
 from typing import Literal
+from uuid import UUID
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -43,12 +44,14 @@ class Settings(BaseSettings):
     usage_snapshot_retention_days: int | None = Field(default=None, gt=0)
     f12_evidence_retention_days: int | None = Field(default=None, gt=0)
     f12_automatic_processing_enabled: bool = False
+    f12_automatic_processing_profile_ids: str = ""
     f12_automatic_processing_poll_seconds: float = Field(default=5.0, gt=0)
     f12_automatic_processing_lease_seconds: int = Field(default=300, gt=0)
     f12_automatic_processing_retry_seconds: int = Field(default=30, gt=0)
     f12_automatic_processing_max_attempts: int = Field(default=3, gt=0)
     adult_messages_weekly_shadow_enabled: bool = False
     adult_messages_weekly_real_enabled: bool = False
+    adult_messages_weekly_profile_ids: str = ""
     adult_messages_weekly_poll_seconds: float = Field(default=300.0, gt=0)
     adult_messages_weekly_lease_seconds: int = Field(default=300, gt=0)
     adult_messages_weekly_recovery_days: int = Field(default=6, ge=0, le=28)
@@ -70,10 +73,31 @@ class Settings(BaseSettings):
                 ip_network(part.strip(), strict=False)
         return value
 
+    @property
+    def f12_automatic_processing_profiles(self) -> frozenset[UUID]:
+        return _parse_profile_uuid_allowlist(
+            self.f12_automatic_processing_profile_ids
+        )
+
+    @property
+    def adult_messages_weekly_profiles(self) -> frozenset[UUID]:
+        return _parse_profile_uuid_allowlist(self.adult_messages_weekly_profile_ids)
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+def _parse_profile_uuid_allowlist(value: str) -> frozenset[UUID]:
+    """Parse a CSV allowlist and fail closed if any entry is invalid."""
+    parts = [part.strip() for part in value.split(",") if part.strip()]
+    if not parts:
+        return frozenset()
+    try:
+        return frozenset(UUID(part) for part in parts)
+    except (TypeError, ValueError, AttributeError):
+        return frozenset()
 

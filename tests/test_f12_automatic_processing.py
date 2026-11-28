@@ -11,6 +11,7 @@ from app.db.models import (
     F12EvidencePreparation,
     F12ProcessingJob,
     F12ProcessingJobStatus,
+    F12RawEvidenceCapture,
     HistoricalSubmission,
     HistoricalSubmissionStatus,
 )
@@ -92,6 +93,7 @@ async def receive_available(client, adult_session, monitoring_authorization):
 async def claim_and_process(db, analytics, *, worker_id="worker-1", now=None):
     repository = F12ProcessingRepository(db)
     job = await repository.claim_next(
+        allowed_profile_ids=await f12_profile_ids(db),
         worker_id=worker_id,
         lease_seconds=60,
         max_attempts=3,
@@ -107,8 +109,71 @@ async def claim_and_process(db, analytics, *, worker_id="worker-1", now=None):
     return await repository.get(job.id)
 
 
+async def f12_profile_ids(db):
+    return frozenset(
+        (await db.scalars(select(F12RawEvidenceCapture.profile_id))).all()
+    )
+
+
 def test_automatic_processing_feature_is_disabled_by_default():
-    assert Settings().f12_automatic_processing_enabled is False
+    settings = Settings()
+    assert settings.f12_automatic_processing_enabled is False
+    assert settings.f12_automatic_processing_profiles == frozenset()
+
+
+def test_f12_profile_allowlist_is_strict_and_fails_closed():
+    first = uuid.uuid4()
+    second = uuid.uuid4()
+    settings = Settings(
+        f12_automatic_processing_profile_ids=f" {first}, {second}, {first} "
+    )
+    assert settings.f12_automatic_processing_profiles == frozenset(
+        {first, second}
+    )
+    invalid = Settings(
+        f12_automatic_processing_profile_ids=f"{first},not-a-uuid"
+    )
+    assert invalid.f12_automatic_processing_profiles == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_f12_claim_allowlist_excludes_preexisting_pending_profile(
+    client,
+    db_session,
+    adult_session,
+    monitoring_authorization,
+):
+    included, *_ = await receive_available(
+        client, adult_session, monitoring_authorization
+    )
+    excluded, *_ = await receive_available(
+        client, adult_session, monitoring_authorization
+    )
+    repository = F12ProcessingRepository(db_session)
+
+    claimed = await repository.claim_next(
+        allowed_profile_ids=frozenset({uuid.UUID(included["id"])}),
+        worker_id="allowlisted-worker",
+        lease_seconds=60,
+        max_attempts=3,
+    )
+    jobs = list((await db_session.scalars(select(F12ProcessingJob))).all())
+    loaded = [await repository.get(job.id) for job in jobs]
+    excluded_job = next(
+        job
+        for job in loaded
+        if job.evidence.profile_id == uuid.UUID(excluded["id"])
+    )
+
+    assert claimed.evidence.profile_id == uuid.UUID(included["id"])
+    assert excluded_job.status == F12ProcessingJobStatus.PENDING
+    assert excluded_job.attempts == 0
+    assert await repository.claim_next(
+        allowed_profile_ids=frozenset(),
+        worker_id="empty-allowlist-worker",
+        lease_seconds=60,
+        max_attempts=3,
+    ) is None
 
 
 @pytest.mark.asyncio
@@ -175,6 +240,7 @@ async def test_expired_lease_is_recovered_after_restart_without_duplicate_submis
     repository = F12ProcessingRepository(db_session)
     started = datetime.now(UTC)
     abandoned = await repository.claim_next(
+        allowed_profile_ids=await f12_profile_ids(db_session),
         worker_id="dead-worker",
         lease_seconds=10,
         max_attempts=3,
@@ -249,6 +315,7 @@ async def test_concurrent_workers_can_claim_an_evidence_only_once(
     async def claim(worker_id):
         async with db_session_factory() as db:
             return await F12ProcessingRepository(db).claim_next(
+                allowed_profile_ids=await f12_profile_ids(db),
                 worker_id=worker_id,
                 lease_seconds=60,
                 max_attempts=3,
@@ -365,6 +432,7 @@ async def test_unavailable_and_corrected_evidence_stay_blocked(
     assert job.status == F12ProcessingJobStatus.BLOCKED
     assert job.last_error_code == expected
     assert await F12ProcessingRepository(db_session).claim_next(
+        allowed_profile_ids=frozenset({uuid.UUID(profile["id"])}),
         worker_id="worker",
         lease_seconds=60,
         max_attempts=3,

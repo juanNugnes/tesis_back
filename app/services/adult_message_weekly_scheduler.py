@@ -54,6 +54,7 @@ class AdultMessageWeeklySchedulerService:
         blocked_retry_seconds: int,
         technical_retry_seconds: int,
         max_attempts: int,
+        allowed_profile_ids: frozenset[uuid.UUID],
     ):
         self.db = db
         self.runs = AdultMessageSchedulerRepository(db)
@@ -70,6 +71,7 @@ class AdultMessageWeeklySchedulerService:
         self.blocked_retry_seconds = blocked_retry_seconds
         self.technical_retry_seconds = technical_retry_seconds
         self.max_attempts = max_attempts
+        self.allowed_profile_ids = allowed_profile_ids
 
     async def discover(
         self,
@@ -79,7 +81,9 @@ class AdultMessageWeeklySchedulerService:
     ) -> int:
         now = self._utc(now or datetime.now(UTC))
         created = 0
-        for candidate in await self.runs.list_series_candidates():
+        for candidate in await self.runs.list_series_candidates(
+            allowed_profile_ids=self.allowed_profile_ids
+        ):
             try:
                 zone = ZoneInfo(candidate.time_zone)
             except (ZoneInfoNotFoundError, ValueError):
@@ -360,6 +364,7 @@ class AdultMessageWeeklySchedulerWorker:
         blocked_retry_seconds: int,
         technical_retry_seconds: int,
         max_attempts: int,
+        allowed_profile_ids: frozenset[uuid.UUID],
     ):
         self.session_factory = session_factory
         self.analytics_service_url = analytics_service_url
@@ -373,6 +378,7 @@ class AdultMessageWeeklySchedulerWorker:
         self.blocked_retry_seconds = blocked_retry_seconds
         self.technical_retry_seconds = technical_retry_seconds
         self.max_attempts = max_attempts
+        self.allowed_profile_ids = allowed_profile_ids
         self.worker_id = str(uuid.uuid4())
         self.stop_event = asyncio.Event()
 
@@ -399,9 +405,11 @@ class AdultMessageWeeklySchedulerWorker:
                 blocked_retry_seconds=self.blocked_retry_seconds,
                 technical_retry_seconds=self.technical_retry_seconds,
                 max_attempts=self.max_attempts,
+                allowed_profile_ids=self.allowed_profile_ids,
             )
             await service.discover(modes=self.modes, now=now)
             run = await AdultMessageSchedulerRepository(db).claim_next(
+                allowed_profile_ids=self.allowed_profile_ids,
                 worker_id=self.worker_id,
                 modes=self.modes,
                 lease_seconds=self.lease_seconds,

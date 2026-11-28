@@ -34,6 +34,9 @@ async def lifespan(_app: FastAPI):
             lease_seconds=runtime_settings.f12_automatic_processing_lease_seconds,
             retry_seconds=runtime_settings.f12_automatic_processing_retry_seconds,
             max_attempts=runtime_settings.f12_automatic_processing_max_attempts,
+            allowed_profile_ids=(
+                runtime_settings.f12_automatic_processing_profiles
+            ),
         )
         task = asyncio.create_task(worker.run_forever(), name="f12-automatic-processing")
         workers_and_tasks.append((worker, task))
@@ -63,6 +66,7 @@ async def lifespan(_app: FastAPI):
                 runtime_settings.adult_messages_weekly_technical_retry_seconds
             ),
             max_attempts=runtime_settings.adult_messages_weekly_max_attempts,
+            allowed_profile_ids=runtime_settings.adult_messages_weekly_profiles,
         )
         task = asyncio.create_task(
             worker.run_forever(), name="adult-messages-weekly-scheduler"

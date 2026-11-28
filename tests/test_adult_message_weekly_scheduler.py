@@ -46,7 +46,7 @@ from test_adult_message_window_service import (
 )
 
 
-def scheduler_service(db, analytics):
+def scheduler_service(db, analytics, *profiles):
     client = AdultMessagesClient(
         "http://analytics.test",
         TOKEN,
@@ -60,6 +60,7 @@ def scheduler_service(db, analytics):
         blocked_retry_seconds=1,
         technical_retry_seconds=1,
         max_attempts=3,
+        allowed_profile_ids=frozenset(profile.id for profile in profiles),
     )
 
 
@@ -110,6 +111,7 @@ async def add_ready_window(db, *, recent_minutes=120):
 async def discover_and_claim(db, service, *, mode, worker_id="scheduler-1", now=None):
     await service.discover(modes=(mode,), now=now)
     run = await AdultMessageSchedulerRepository(db).claim_next(
+        allowed_profile_ids=service.allowed_profile_ids,
         worker_id=worker_id,
         modes=(mode,),
         lease_seconds=60,
@@ -124,6 +126,92 @@ def test_weekly_scheduler_flags_are_disabled_by_default():
     settings = Settings()
     assert settings.adult_messages_weekly_shadow_enabled is False
     assert settings.adult_messages_weekly_real_enabled is False
+    assert settings.adult_messages_weekly_profiles == frozenset()
+
+
+def test_weekly_profile_allowlist_is_strict_and_fails_closed():
+    first = uuid.uuid4()
+    second = uuid.uuid4()
+    settings = Settings(
+        adult_messages_weekly_profile_ids=f"{first}, {second}, {first}"
+    )
+    assert settings.adult_messages_weekly_profiles == frozenset({first, second})
+    invalid = Settings(adult_messages_weekly_profile_ids=f"{first},invalid")
+    assert invalid.adult_messages_weekly_profiles == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_discovery_and_claim_exclude_non_allowlisted_profiles(
+    db_session,
+):
+    included, included_device = await create_profile(
+        db_session, alias="Weekly allowlisted"
+    )
+    excluded, excluded_device = await create_profile(
+        db_session, alias="Weekly excluded"
+    )
+    await add_evidence(db_session, included, included_device, WINDOW_START)
+    await add_evidence(
+        db_session,
+        excluded,
+        excluded_device,
+        WINDOW_START,
+        series_id=SERIES_B,
+    )
+    await db_session.commit()
+    now = datetime(2026, 2, 2, 12, tzinfo=UTC)
+    included_service = scheduler_service(
+        db_session, ControlledAnalytics(), included
+    )
+
+    await included_service.discover(
+        modes=(AdultMessageScheduleMode.SHADOW,), now=now
+    )
+    discovered = list(
+        (await db_session.scalars(select(AdultMessageScheduleRun))).all()
+    )
+    assert [run.profile_id for run in discovered] == [included.id]
+
+    excluded_service = scheduler_service(
+        db_session, ControlledAnalytics(), excluded
+    )
+    await excluded_service.discover(
+        modes=(AdultMessageScheduleMode.SHADOW,), now=now
+    )
+    claimed = await AdultMessageSchedulerRepository(db_session).claim_next(
+        allowed_profile_ids=frozenset({included.id}),
+        worker_id="allowlisted-scheduler",
+        modes=(AdultMessageScheduleMode.SHADOW,),
+        lease_seconds=60,
+        max_attempts=3,
+        now=now,
+    )
+    excluded_run = await db_session.scalar(
+        select(AdultMessageScheduleRun).where(
+            AdultMessageScheduleRun.profile_id == excluded.id
+        )
+    )
+
+    assert claimed.profile_id == included.id
+    assert excluded_run.status == AdultMessageScheduleStatus.PENDING
+    assert excluded_run.attempts == 0
+    assert await AdultMessageSchedulerRepository(db_session).claim_next(
+        allowed_profile_ids=frozenset(),
+        worker_id="empty-allowlist-scheduler",
+        modes=(AdultMessageScheduleMode.SHADOW, AdultMessageScheduleMode.REAL),
+        lease_seconds=60,
+        max_attempts=3,
+        now=now,
+    ) is None
+    second_allowed = await AdultMessageSchedulerRepository(db_session).claim_next(
+        allowed_profile_ids=frozenset({included.id, excluded.id}),
+        worker_id="multi-profile-scheduler",
+        modes=(AdultMessageScheduleMode.SHADOW,),
+        lease_seconds=60,
+        max_attempts=3,
+        now=now,
+    )
+    assert second_allowed.profile_id == excluded.id
 
 
 def test_local_monday_selection_is_bounded():
@@ -157,7 +245,9 @@ async def test_discovery_uses_each_series_iana_local_date_at_utc_midnight(db_ses
         time_zone="America/Los_Angeles",
     )
     await db_session.commit()
-    service = scheduler_service(db_session, ControlledAnalytics())
+    service = scheduler_service(
+        db_session, ControlledAnalytics(), east_profile, west_profile
+    )
 
     await service.discover(
         modes=(AdultMessageScheduleMode.SHADOW,),
@@ -178,7 +268,7 @@ async def test_shadow_mode_records_blockers_without_job_or_http(db_session):
     await add_evidence(db_session, profile, device, WINDOW_START)
     await db_session.commit()
     analytics = ControlledAnalytics()
-    service = scheduler_service(db_session, analytics)
+    service = scheduler_service(db_session, analytics, profile)
     run = await discover_and_claim(
         db_session,
         service,
@@ -205,6 +295,7 @@ async def test_shadow_mode_records_blockers_without_job_or_http(db_session):
     ) == 0
 
     retry = await AdultMessageSchedulerRepository(db_session).claim_next(
+        allowed_profile_ids=service.allowed_profile_ids,
         worker_id="scheduler-2",
         modes=(AdultMessageScheduleMode.SHADOW,),
         lease_seconds=60,
@@ -217,9 +308,9 @@ async def test_shadow_mode_records_blockers_without_job_or_http(db_session):
 
 @pytest.mark.asyncio
 async def test_shadow_ready_is_terminal_and_never_creates_evaluation(db_session):
-    await add_ready_window(db_session)
+    profile, _, _ = await add_ready_window(db_session)
     analytics = ControlledAnalytics()
-    service = scheduler_service(db_session, analytics)
+    service = scheduler_service(db_session, analytics, profile)
     run = await discover_and_claim(
         db_session,
         service,
@@ -244,9 +335,9 @@ async def test_shadow_ready_is_terminal_and_never_creates_evaluation(db_session)
 
 @pytest.mark.asyncio
 async def test_real_mode_creates_once_and_records_active(db_session):
-    await add_ready_window(db_session)
+    profile, _, _ = await add_ready_window(db_session)
     analytics = ControlledAnalytics()
-    service = scheduler_service(db_session, analytics)
+    service = scheduler_service(db_session, analytics, profile)
     now = datetime(2026, 2, 2, 12, tzinfo=UTC)
     first = await discover_and_claim(
         db_session,
@@ -259,6 +350,7 @@ async def test_real_mode_creates_once_and_records_active(db_session):
 
     await service.discover(modes=(AdultMessageScheduleMode.REAL,), now=now)
     second = await AdultMessageSchedulerRepository(db_session).claim_next(
+        allowed_profile_ids=service.allowed_profile_ids,
         worker_id="scheduler-2",
         modes=(AdultMessageScheduleMode.REAL,),
         lease_seconds=60,
@@ -281,8 +373,8 @@ async def test_real_mode_creates_once_and_records_active(db_session):
 
 @pytest.mark.asyncio
 async def test_expired_scheduler_lease_is_recovered_after_restart(db_session):
-    await add_ready_window(db_session)
-    service = scheduler_service(db_session, ControlledAnalytics())
+    profile, _, _ = await add_ready_window(db_session)
+    service = scheduler_service(db_session, ControlledAnalytics(), profile)
     started = datetime(2026, 2, 2, 12, tzinfo=UTC)
     abandoned = await discover_and_claim(
         db_session,
@@ -293,6 +385,7 @@ async def test_expired_scheduler_lease_is_recovered_after_restart(db_session):
     )
 
     recovered = await AdultMessageSchedulerRepository(db_session).claim_next(
+        allowed_profile_ids=service.allowed_profile_ids,
         worker_id="replacement-worker",
         modes=(AdultMessageScheduleMode.SHADOW,),
         lease_seconds=60,
@@ -315,14 +408,15 @@ async def test_expired_scheduler_lease_is_recovered_after_restart(db_session):
 async def test_concurrent_instances_claim_same_window_only_once(
     db_session, db_session_factory
 ):
-    await add_ready_window(db_session)
-    service = scheduler_service(db_session, ControlledAnalytics())
+    profile, _, _ = await add_ready_window(db_session)
+    service = scheduler_service(db_session, ControlledAnalytics(), profile)
     now = datetime(2026, 2, 2, 12, tzinfo=UTC)
     await service.discover(modes=(AdultMessageScheduleMode.REAL,), now=now)
 
     async def claim(worker_id):
         async with db_session_factory() as db:
             return await AdultMessageSchedulerRepository(db).claim_next(
+                allowed_profile_ids=service.allowed_profile_ids,
                 worker_id=worker_id,
                 modes=(AdultMessageScheduleMode.REAL,),
                 lease_seconds=60,
@@ -339,7 +433,7 @@ async def test_concurrent_instances_claim_same_window_only_once(
 async def test_sending_evaluation_is_never_blindly_retried(db_session):
     profile, _, _ = await add_ready_window(db_session)
     analytics = ControlledAnalytics()
-    service = scheduler_service(db_session, analytics)
+    service = scheduler_service(db_session, analytics, profile)
     now = datetime(2026, 2, 2, 12, tzinfo=UTC)
     await service.discover(modes=(AdultMessageScheduleMode.REAL,), now=now)
     diagnostic = await service.window_service.diagnose(
@@ -351,6 +445,7 @@ async def test_sending_evaluation_is_never_blindly_retried(db_session):
     produced.job.attempts = 1
     await db_session.commit()
     run = await AdultMessageSchedulerRepository(db_session).claim_next(
+        allowed_profile_ids=service.allowed_profile_ids,
         worker_id="scheduler-1",
         modes=(AdultMessageScheduleMode.REAL,),
         lease_seconds=60,
@@ -371,7 +466,7 @@ async def test_sending_evaluation_is_never_blindly_retried(db_session):
 async def test_retryable_transport_error_recovers_same_frozen_job(db_session):
     profile, _, _ = await add_ready_window(db_session)
     analytics = ControlledAnalytics()
-    service = scheduler_service(db_session, analytics)
+    service = scheduler_service(db_session, analytics, profile)
     now = datetime(2026, 2, 2, 12, tzinfo=UTC)
     await service.discover(modes=(AdultMessageScheduleMode.REAL,), now=now)
     diagnostic = await service.window_service.diagnose(
@@ -383,6 +478,7 @@ async def test_retryable_transport_error_recovers_same_frozen_job(db_session):
     analytics.http_failures[produced.job.request_id] = [503, None]
     repository = AdultMessageSchedulerRepository(db_session)
     first = await repository.claim_next(
+        allowed_profile_ids=service.allowed_profile_ids,
         worker_id="scheduler-1",
         modes=(AdultMessageScheduleMode.REAL,),
         lease_seconds=60,
@@ -397,6 +493,7 @@ async def test_retryable_transport_error_recovers_same_frozen_job(db_session):
     assert failed.retryable is True
 
     retry = await repository.claim_next(
+        allowed_profile_ids=service.allowed_profile_ids,
         worker_id="scheduler-2",
         modes=(AdultMessageScheduleMode.REAL,),
         lease_seconds=60,
@@ -446,6 +543,7 @@ async def test_scheduler_with_postgres_real_quality_and_isolated_analytics():
                 blocked_retry_seconds=1,
                 technical_retry_seconds=1,
                 max_attempts=3,
+                allowed_profile_ids=frozenset({profile.id}),
             )
             run = await discover_and_claim(
                 db,
@@ -481,6 +579,7 @@ def test_worker_modes_follow_independent_flags():
         blocked_retry_seconds=60,
         technical_retry_seconds=60,
         max_attempts=3,
+        allowed_profile_ids=frozenset({uuid.uuid4()}),
     )
     shadow = AdultMessageWeeklySchedulerWorker(
         None,

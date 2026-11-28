@@ -45,29 +45,38 @@ class F12ProcessingRepository:
     async def claim_next(
         self,
         *,
+        allowed_profile_ids: frozenset[uuid.UUID],
         worker_id: str,
         lease_seconds: int,
         max_attempts: int,
         now: datetime | None = None,
     ) -> F12ProcessingJob | None:
+        if not allowed_profile_ids:
+            return None
         now = (now or datetime.now(UTC)).astimezone(UTC)
-        claimable = or_(
-            F12ProcessingJob.status == F12ProcessingJobStatus.PENDING,
-            and_(
-                F12ProcessingJob.status
-                == F12ProcessingJobStatus.TECHNICAL_ERROR,
-                F12ProcessingJob.retryable.is_(True),
-                F12ProcessingJob.attempts < max_attempts,
-                or_(
-                    F12ProcessingJob.next_attempt_at.is_(None),
-                    F12ProcessingJob.next_attempt_at <= now,
+        allowed_evidence = select(F12RawEvidenceCapture.id).where(
+            F12RawEvidenceCapture.profile_id.in_(allowed_profile_ids)
+        )
+        claimable = and_(
+            F12ProcessingJob.evidence_id.in_(allowed_evidence),
+            or_(
+                F12ProcessingJob.status == F12ProcessingJobStatus.PENDING,
+                and_(
+                    F12ProcessingJob.status
+                    == F12ProcessingJobStatus.TECHNICAL_ERROR,
+                    F12ProcessingJob.retryable.is_(True),
+                    F12ProcessingJob.attempts < max_attempts,
+                    or_(
+                        F12ProcessingJob.next_attempt_at.is_(None),
+                        F12ProcessingJob.next_attempt_at <= now,
+                    ),
                 ),
-            ),
-            and_(
-                F12ProcessingJob.status == F12ProcessingJobStatus.PROCESSING,
-                F12ProcessingJob.lease_expires_at.is_not(None),
-                F12ProcessingJob.lease_expires_at <= now,
-                F12ProcessingJob.attempts < max_attempts,
+                and_(
+                    F12ProcessingJob.status == F12ProcessingJobStatus.PROCESSING,
+                    F12ProcessingJob.lease_expires_at.is_not(None),
+                    F12ProcessingJob.lease_expires_at <= now,
+                    F12ProcessingJob.attempts < max_attempts,
+                ),
             ),
         )
         candidate_ids = list(
