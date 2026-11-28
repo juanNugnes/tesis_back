@@ -7,3 +7,14 @@ __pycache__/
 *.db
 .coverage
 local-backups/
+coverage.xml
+coverage-report.txt
+htmlcov/
+
+.pytest_*/
+.tmp_pytest_*/
+.test-runs/
+.validation/
+
+*.sqlite
+*.sqlite3
