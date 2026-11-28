@@ -63,6 +63,7 @@ Las pruebas usan una base SQLite temporal y cubren creación/validación de perf
 - `GET /api/v1/auth/adult/me`
 - `GET /api/v1/adult/profiles`
 - `GET /api/v1/profiles/{profile_id}/adult-messages/history` (AdultBearer, vinculo y representante verificado; [contrato y pendientes](docs/adult-messages-backend.md))
+- Productor y scheduler semanal internos: [ventanas reales verificadas](docs/adult-messages-real-producer.md) y [activación shadow/real](docs/adult-messages-weekly-scheduler.md).
 - `GET /api/v1/profiles/{profile_id}/representative-verification`
 - `POST /api/v1/profiles/{profile_id}/consents`
 - `GET /api/v1/profiles/{profile_id}/consents/current`

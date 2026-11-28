@@ -160,6 +160,21 @@ class AdultMessageEvaluationJobStatus(str, enum.Enum):
     TECHNICAL_ERROR = "TECHNICAL_ERROR"
 
 
+class AdultMessageScheduleMode(str, enum.Enum):
+    SHADOW = "SHADOW"
+    REAL = "REAL"
+
+
+class AdultMessageScheduleStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    PROCESSING = "PROCESSING"
+    READY = "READY"
+    BLOCKED = "BLOCKED"
+    COMPLETED = "COMPLETED"
+    TECHNICAL_ERROR = "TECHNICAL_ERROR"
+    MANUAL_REVIEW = "MANUAL_REVIEW"
+
+
 class UsageMetricStatus(str, enum.Enum):
     MEASURED = "MEASURED"
     UNAVAILABLE = "UNAVAILABLE"
@@ -871,6 +886,91 @@ class AdultMessageEvaluationJob(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
+
+
+class AdultMessageScheduleRun(Base):
+    """Durable coordination and diagnosis for one local weekly window."""
+
+    __tablename__ = "adult_message_schedule_runs"
+    __table_args__ = (
+        UniqueConstraint(
+            "profile_id",
+            "series_id",
+            "evaluation_date",
+            "mode",
+            name="uq_adult_message_schedule_run_identity",
+        ),
+        CheckConstraint(
+            "attempts >= 0",
+            name="ck_adult_message_schedule_runs_attempts_non_negative",
+        ),
+        Index(
+            "ix_adult_message_schedule_runs_claim",
+            "status",
+            "next_attempt_at",
+            "recovery_until",
+        ),
+        Index(
+            "ix_adult_message_schedule_runs_lease",
+            "lease_expires_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    profile_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("profiles.id", ondelete="CASCADE"), index=True
+    )
+    device_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("devices.id", ondelete="CASCADE"), index=True
+    )
+    series_id: Mapped[str] = mapped_column(String(128), index=True)
+    time_zone: Mapped[str] = mapped_column(String(128))
+    measurement_version: Mapped[str] = mapped_column(String(100))
+    evaluation_date: Mapped[date] = mapped_column(Date, index=True)
+    discovered_local_date: Mapped[date] = mapped_column(Date)
+    recovery_until: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    mode: Mapped[AdultMessageScheduleMode] = mapped_column(
+        Enum(AdultMessageScheduleMode, name="adult_message_schedule_mode")
+    )
+    status: Mapped[AdultMessageScheduleStatus] = mapped_column(
+        Enum(AdultMessageScheduleStatus, name="adult_message_schedule_status"),
+        default=AdultMessageScheduleStatus.PENDING,
+        index=True,
+    )
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    retryable: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
+    next_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    lease_owner: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    diagnostic: Mapped[dict | None] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=True
+    )
+    blocker_codes: Mapped[list[str] | None] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=True
+    )
+    evaluation_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("adult_message_evaluation_jobs.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    last_error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    last_error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+    evaluation_job: Mapped[AdultMessageEvaluationJob | None] = relationship()
 
 
 class F12RawEvidenceCapture(Base):

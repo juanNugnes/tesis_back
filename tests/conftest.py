@@ -7,6 +7,8 @@ os.environ["ENVIRONMENT"] = "development"
 os.environ["EXPOSE_DEV_OTP"] = "true"
 os.environ["OTP_EMAIL_PROVIDER"] = "development"
 os.environ["F12_AUTOMATIC_PROCESSING_ENABLED"] = "false"
+os.environ["ADULT_MESSAGES_WEEKLY_SHADOW_ENABLED"] = "false"
+os.environ["ADULT_MESSAGES_WEEKLY_REAL_ENABLED"] = "false"
 
 import pytest
 import pytest_asyncio

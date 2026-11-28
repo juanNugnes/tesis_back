@@ -61,4 +61,5 @@ python -m scripts.evaluate_real_adult_message_window `
   --confirm-real-verified-window
 ```
 
-No existe endpoint público ni scheduler para este productor.
+No existe endpoint público. La ejecución automática, desactivada por defecto,
+se documenta en `docs/adult-messages-weekly-scheduler.md`.

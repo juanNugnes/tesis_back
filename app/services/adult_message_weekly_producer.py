@@ -51,6 +51,13 @@ class AdultMessageWeeklyProducer:
             profile_id=profile_id,
             evaluation_date=evaluation_date,
         )
+        return await self.produce_diagnostic(diagnostic)
+
+    async def produce_diagnostic(
+        self,
+        diagnostic: AdultMessageWindowDiagnostic,
+    ) -> AdultMessageWeeklyProductionResult:
+        """Freeze a diagnosis already checked by an internal coordinator."""
         if not diagnostic.evaluation_ready:
             return AdultMessageWeeklyProductionResult(diagnostic=diagnostic, job=None)
 

@@ -1,6 +1,7 @@
 import hashlib
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import func, select
@@ -65,12 +66,13 @@ async def create_profile(db, *, alias="Weekly window"):
     return profile, device
 
 
-def submission_body(day, *, series_id, status, minutes):
-    begin = datetime.combine(day, time.min, tzinfo=UTC)
-    end = begin + timedelta(days=1)
+def submission_body(day, *, series_id, status, minutes, time_zone="UTC"):
+    zone = ZoneInfo(time_zone)
+    begin = datetime.combine(day, time.min, tzinfo=zone)
+    end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone)
     return {
         "request_id": f"f12prep-{day.isoformat()}-{series_id[-4:]}",
-        "time_zone": "UTC",
+        "time_zone": time_zone,
         "measurement_version": HISTORICAL_MEASUREMENT_VERSION,
         "representation": {
             "representation_record_id": "rep-" + hashlib.sha256(
@@ -119,6 +121,7 @@ async def add_evidence(
     prepared=True,
     c1=False,
     quality_verified=False,
+    time_zone="UTC",
 ):
     seed = f"{profile.id}:{device.id}:{day}:{revision}:{evidence_state}"
     capture = F12RawEvidenceCapture(
@@ -126,7 +129,7 @@ async def add_evidence(
         profile_id=profile.id,
         device_id=device.id,
         local_date=day,
-        time_zone="UTC",
+        time_zone=time_zone,
         revision=revision,
         envelope_version=1,
         adapter_version=HISTORICAL_EXPORT_ADAPTER_VERSION,
@@ -150,6 +153,7 @@ async def add_evidence(
         series_id=series_id,
         status=status,
         minutes=minutes,
+        time_zone=time_zone,
     )
     submission = None
     if c1:

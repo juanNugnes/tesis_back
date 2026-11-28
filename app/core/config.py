@@ -47,6 +47,14 @@ class Settings(BaseSettings):
     f12_automatic_processing_lease_seconds: int = Field(default=300, gt=0)
     f12_automatic_processing_retry_seconds: int = Field(default=30, gt=0)
     f12_automatic_processing_max_attempts: int = Field(default=3, gt=0)
+    adult_messages_weekly_shadow_enabled: bool = False
+    adult_messages_weekly_real_enabled: bool = False
+    adult_messages_weekly_poll_seconds: float = Field(default=300.0, gt=0)
+    adult_messages_weekly_lease_seconds: int = Field(default=300, gt=0)
+    adult_messages_weekly_recovery_days: int = Field(default=6, ge=0, le=28)
+    adult_messages_weekly_blocked_retry_seconds: int = Field(default=3600, gt=0)
+    adult_messages_weekly_technical_retry_seconds: int = Field(default=300, gt=0)
+    adult_messages_weekly_max_attempts: int = Field(default=3, gt=0)
     analytics_service_url: str = "http://analytics:8765"
     analytics_service_token: SecretStr | None = None
     analytics_timeout_seconds: float = Field(default=5.0, gt=0)

@@ -10,13 +10,15 @@ from app.api.routes import profile_adult_weekly_declarations
 from app.core.config import get_settings
 from app.db.session import SessionLocal
 from app.services.f12_automatic_processing import F12AutomaticProcessingWorker
+from app.services.adult_message_weekly_scheduler import (
+    AdultMessageWeeklySchedulerWorker,
+)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     runtime_settings = get_settings()
-    worker = None
-    task = None
+    workers_and_tasks = []
     if runtime_settings.f12_automatic_processing_enabled:
         token = (
             runtime_settings.analytics_service_token.get_secret_value()
@@ -34,11 +36,44 @@ async def lifespan(_app: FastAPI):
             max_attempts=runtime_settings.f12_automatic_processing_max_attempts,
         )
         task = asyncio.create_task(worker.run_forever(), name="f12-automatic-processing")
+        workers_and_tasks.append((worker, task))
+    if (
+        runtime_settings.adult_messages_weekly_shadow_enabled
+        or runtime_settings.adult_messages_weekly_real_enabled
+    ):
+        token = (
+            runtime_settings.analytics_service_token.get_secret_value()
+            if runtime_settings.analytics_service_token is not None
+            else ""
+        )
+        worker = AdultMessageWeeklySchedulerWorker(
+            SessionLocal,
+            analytics_service_url=runtime_settings.analytics_service_url,
+            analytics_service_token=token,
+            analytics_timeout_seconds=runtime_settings.analytics_timeout_seconds,
+            shadow_enabled=runtime_settings.adult_messages_weekly_shadow_enabled,
+            real_enabled=runtime_settings.adult_messages_weekly_real_enabled,
+            poll_seconds=runtime_settings.adult_messages_weekly_poll_seconds,
+            lease_seconds=runtime_settings.adult_messages_weekly_lease_seconds,
+            recovery_days=runtime_settings.adult_messages_weekly_recovery_days,
+            blocked_retry_seconds=(
+                runtime_settings.adult_messages_weekly_blocked_retry_seconds
+            ),
+            technical_retry_seconds=(
+                runtime_settings.adult_messages_weekly_technical_retry_seconds
+            ),
+            max_attempts=runtime_settings.adult_messages_weekly_max_attempts,
+        )
+        task = asyncio.create_task(
+            worker.run_forever(), name="adult-messages-weekly-scheduler"
+        )
+        workers_and_tasks.append((worker, task))
     try:
         yield
     finally:
-        if worker is not None and task is not None:
+        for worker, _task in workers_and_tasks:
             worker.stop()
+        for _worker, task in workers_and_tasks:
             await task
 
 settings = get_settings()
