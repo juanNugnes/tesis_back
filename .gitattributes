@@ -1,0 +1,2 @@
+# Keep the published F12 source bytes identical on Windows and Linux.
+vendor/modera_f12_94ff3a8/** text eol=lf

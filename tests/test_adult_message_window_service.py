@@ -201,6 +201,7 @@ async def add_evidence(
         "authenticated_binding": True,
         "local_day_closed": True,
         "captured_next_local_day": True,
+        "source_clock_consistent": True,
         "initial_state_known": True,
         "continuous_query_coverage": True,
         "device_lifecycle_clear": True,
