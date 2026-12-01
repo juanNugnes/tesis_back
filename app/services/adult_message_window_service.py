@@ -694,9 +694,15 @@ class AdultMessageWindowService:
             "reconstruction_valid",
             "revision_unambiguous",
         )
+        if policy == F12_OPERATIONAL_QUALITY_POLICY_VERSION:
+            required_checks += ("source_clock_consistent",)
+        clock_consistent = (
+            AdultMessageWindowService._utc(evidence.source_created_at)
+            <= AdultMessageWindowService._utc(evidence.received_at)
+        )
         bindings_match = (
             raw.get("schema_version") == 1
-            and policy == F12_OPERATIONAL_QUALITY_POLICY_VERSION
+            and policy in {"f12-operational-quality-v1", F12_OPERATIONAL_QUALITY_POLICY_VERSION}
             and raw.get("evidence_id") == str(evidence.id)
             and raw.get("capture_id") == evidence.capture_id
             and raw.get("preparation_id") == str(preparation.id)
@@ -706,10 +712,13 @@ class AdultMessageWindowService:
             and raw.get("time_zone") == evidence.time_zone
             and raw.get("revision") == evidence.revision
             and raw.get("evidence_content_sha256") == evidence.content_sha256
+            and raw.get("source_created_at") == AdultMessageWindowService._utc(evidence.source_created_at).isoformat()
+            and raw.get("received_at") == AdultMessageWindowService._utc(evidence.received_at).isoformat()
             and isinstance(reasons, list)
             and all(isinstance(item, str) and item for item in reasons)
             and isinstance(checks, dict)
             and all(type(checks.get(name)) is bool for name in required_checks)
+            and (policy == "f12-operational-quality-v1" or checks["source_clock_consistent"] is clock_consistent)
         )
         try:
             evaluated_at = datetime.fromisoformat(raw["evaluated_at"])
@@ -726,6 +735,8 @@ class AdultMessageWindowService:
                 evaluated_at,
                 audit_sha256,
             )
+        if not clock_consistent:
+            return False, policy, ["SOURCE_CLOCK_AFTER_RECEIPT"], evaluated_at, audit_sha256
         verified = (
             raw["quality_verified"] is True
             and reasons == ["QUALITY_VERIFIED"]

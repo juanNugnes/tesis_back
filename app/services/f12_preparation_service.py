@@ -22,7 +22,10 @@ from app.services.f12_published_runner import (
     F12PublishedPreparationError,
     run_published_preparer,
 )
-from app.services.f12_operational_quality import F12OperationalQualityPolicy
+from app.services.f12_operational_quality import (
+    F12_OPERATIONAL_QUALITY_POLICY_VERSION,
+    F12OperationalQualityPolicy,
+)
 from app.services.historical_submission_service import HistoricalSubmissionService
 
 
@@ -74,6 +77,30 @@ class F12PreparationService:
             existing = await self.repository.get_by_evidence_id(evidence_id)
             if existing is not None:
                 self.validate_persisted(existing, evidence)
+                old_quality = existing.audit.get("operational_quality", {})
+                if not isinstance(old_quality, dict) or old_quality.get("policy_version") != F12_OPERATIONAL_QUALITY_POLICY_VERSION:
+                    latest_revision = await self.repository.latest_revision(
+                        profile_id=evidence.profile_id,
+                        device_id=evidence.device_id,
+                        local_date=evidence.local_date,
+                    )
+                    quality = F12OperationalQualityPolicy.evaluate(
+                        evidence=evidence,
+                        prepared=HistoricalSubmissionCreate.model_validate(existing.submission_body),
+                        correction_pending=latest_revision != evidence.revision,
+                    )
+                    existing.audit = {
+                        **existing.audit,
+                        "operational_quality_history": [
+                            *existing.audit.get("operational_quality_history", []),
+                            *([old_quality] if isinstance(old_quality, dict) and old_quality else []),
+                        ],
+                        "operational_quality": quality.audit_payload(
+                            evidence=evidence,
+                            preparation_id=existing.id,
+                            evaluated_at=datetime.now(UTC),
+                        ),
+                    }
                 await self.repository.commit()
                 return existing
 

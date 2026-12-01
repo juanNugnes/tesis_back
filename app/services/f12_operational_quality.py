@@ -19,7 +19,7 @@ from app.services.f12_evidence_validator import (
 )
 
 
-F12_OPERATIONAL_QUALITY_POLICY_VERSION = "f12-operational-quality-v1"
+F12_OPERATIONAL_QUALITY_POLICY_VERSION = "f12-operational-quality-v2"
 
 
 @dataclass(frozen=True)
@@ -73,6 +73,7 @@ class F12OperationalQualityPolicy:
             "authenticated_binding": False,
             "local_day_closed": False,
             "captured_next_local_day": False,
+            "source_clock_consistent": False,
             "initial_state_known": False,
             "continuous_query_coverage": False,
             "device_lifecycle_clear": False,
@@ -103,6 +104,10 @@ class F12OperationalQualityPolicy:
             return cls._result(reasons, checks)
 
         source_created_at = _as_utc(evidence.source_created_at)
+        if source_created_at <= _as_utc(evidence.received_at):
+            checks["source_clock_consistent"] = True
+        else:
+            reasons.add("SOURCE_CLOCK_AFTER_RECEIPT")
         source_local_date = source_created_at.astimezone(zone).date()
         checks["source_capture_local_date"] = source_local_date.isoformat()
         checks["receipt_local_date"] = _as_utc(evidence.received_at).astimezone(
